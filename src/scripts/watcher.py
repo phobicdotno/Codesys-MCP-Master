@@ -119,7 +119,8 @@ try:
         "timestamp": time.time(),
         "pid": os.getpid(),
     }
-    atomic_write(ready_path, json.dumps(info, indent=2))
+    # ensure_ascii=False: the IPC directory can sit under a non-ASCII user name.
+    atomic_write(ready_path, json.dumps(info, indent=2, ensure_ascii=False))
     print("[WATCHER] Ready signal written to %s" % ready_path)
 
     # --- Import scripting engine ---

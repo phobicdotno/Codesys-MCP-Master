@@ -18,6 +18,15 @@ import { ipcLog } from './logger';
  * it has run: a download that spent 8 of its 10 minutes opening, building
  * and logging in no longer runs out of time during the transfer itself
  * (2026-10-18). Valid in IronPython 2.7 and CPython 3.
+ *
+ * The second part makes json.dumps safe for every script. The json library
+ * CODESYS ships (ScriptLib, IronPython 2.7) raises UnicodeDecodeError on
+ * its default ensure_ascii=True path for any text with a character in
+ * U+0080..U+00FF, so one degree sign in a source line, a device name or a
+ * comment made a tool fail after its work was done. The wrapper dumps with
+ * ensure_ascii=False and escapes to ASCII itself: same output, no error.
+ * A call that passes ensure_ascii=False, or positional options, is passed
+ * through untouched. Installed once per CODESYS process.
  */
 export function progressPreamble(progressFile: string): string {
   return [
@@ -30,6 +39,38 @@ export function progressPreamble(progressFile: string): string {
     '        _f.close()',
     '    except Exception:',
     '        pass',
+    '',
+    '',
+    'def _mcp_install_safe_json():',
+    '    import json as _json',
+    "    if getattr(_json, '_mcp_safe_dumps', False):",
+    '        return',
+    '    _orig = _json.dumps',
+    '    def _ascii(text):',
+    '        out = []',
+    '        for ch in text:',
+    '            code = ord(ch)',
+    '            if code < 0x7F:',
+    '                out.append(ch)',
+    '            elif code > 0xFFFF:',
+    '                code -= 0x10000',
+    "                out.append('\\\\u%04x\\\\u%04x' % (0xD800 + (code >> 10), 0xDC00 + (code & 0x3FF)))",
+    '            else:',
+    "                out.append('\\\\u%04x' % code)",
+    "        return ''.join(out)",
+    '    def _safe_dumps(obj, *args, **kwargs):',
+    "        if args or not kwargs.get('ensure_ascii', True):",
+    '            return _orig(obj, *args, **kwargs)',
+    "        kwargs['ensure_ascii'] = False",
+    '        return _ascii(_orig(obj, **kwargs))',
+    '    _json.dumps = _safe_dumps',
+    '    _json._mcp_safe_dumps = True',
+    '',
+    '',
+    'try:',
+    '    _mcp_install_safe_json()',
+    'except Exception:',
+    '    pass',
     '',
     '',
   ].join('\n');

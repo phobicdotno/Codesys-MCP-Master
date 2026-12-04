@@ -45,6 +45,7 @@ Name things the way you would to a colleague: project file names, object paths s
 | [docs/development.md](docs/development.md) | Build, test, source layout |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | IPC protocol, watcher, lifecycle |
 | [docs/RELEASING.md](docs/RELEASING.md) | npm release procedure |
+| [SECURITY.md](SECURITY.md) | How to report a vulnerability in private |
 
 ## Credits and license
 

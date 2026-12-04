@@ -988,6 +988,14 @@ const RESERVED_IEC_IDENTIFIERS = new Set([
  * they were excluded here until 2026-09-07, when 'sIn' and 'diV' proved the
  * compiler rejects them too. Extend only with words the compiler provably
  * refuses.
+ *
+ * 2026-12-04: the Instruction List mnemonics, the comparison operators and
+ * the last group were added after a live sweep on SP21 Patch 5
+ * (tests/live/reserved-names-probe.mjs: one GVL per candidate name, read
+ * from a called program). Probed and accepted there, so NOT listed: il, fbd,
+ * sfc, cfc, ref, null, override, class, using, namespace, get, set, en, eno,
+ * step, transition, task, with, on, char, wchar, and the single letters
+ * n, u, q, e, i, x, b, w, l.
  */
 const RESERVED_IEC_KEYWORDS = new Set([
   // Control flow
@@ -1028,6 +1036,13 @@ const RESERVED_IEC_KEYWORDS = new Set([
   'PUBLIC', 'PRIVATE', 'PROTECTED', 'INTERNAL',
   // CODESYS operators that are keywords in declarations/expressions
   'ADR', 'SIZEOF', 'BITADR', '__NEW', '__DELETE', '__TRY', '__CATCH', '__FINALLY', '__ENDTRY',
+  // Instruction List mnemonics: tokens in every language, so `st : INT;`
+  // fails with "Unexpected token 'st' found". S and R (set / reset) are
+  // refused in any casing, like the rest.
+  'LD', 'LDN', 'ST', 'STN', 'S', 'R', 'ANDN', 'ORN', 'XORN',
+  'CAL', 'CALC', 'CALCN', 'RET', 'RETC', 'RETCN', 'JMPC', 'JMPCN',
+  // More CODESYS words the compiler refuses as a name
+  'PARAMS', 'INI', 'FINAL', 'FROM', 'VAR_INST', 'VAR_GENERIC', 'LTOD', 'LDT',
 ]);
 
 /**
@@ -1048,58 +1063,123 @@ const CODESYS_OPERATOR_KEYWORDS = new Set([
   'SHL', 'SHR', 'ROL', 'ROR',
   // Selection
   'SEL', 'MAX', 'MIN', 'LIMIT', 'MUX',
+  // Comparison
+  'GT', 'GE', 'EQ', 'NE', 'LE', 'LT',
 ]);
 
+/** Why `name` cannot be an identifier, or null when it can. */
+function reservedNameWarning(name: string, what: 'variable name' | 'enumeration member'): string | null {
+  const upper = name.toUpperCase();
+  if (RESERVED_IEC_KEYWORDS.has(upper)) {
+    return `'${name}' is an IEC 61131-3 reserved keyword (keywords are case-insensitive: ` +
+      `'by'/'By'/'BY' are all the FOR-loop step keyword) and cannot be a ${what}. ` +
+      `Rename it (e.g. '${name}Val', or a Hungarian-style prefix like 'st'/'fb'/'b'/'n').`;
+  }
+  if (CODESYS_OPERATOR_KEYWORDS.has(upper)) {
+    return `'${name}' collides with the CODESYS compiler operator '${upper}' ` +
+      `(IEC identifiers are case-insensitive: 'sIn' IS the SIN operator, 'diV' IS DIV). ` +
+      `Operators are compiler tokens and cannot be identifiers. ` +
+      `Rename it (e.g. '${name}Val', 'sText' instead of 'sIn').`;
+  }
+  // The time-literal suffixes are refused as variable names only: the same
+  // sweep compiled 't' and 'ms' as enumeration members.
+  if (what === 'variable name' && RESERVED_IEC_IDENTIFIERS.has(name)) {
+    return `Reserved IEC identifier '${name}' used as ${what}. ` +
+      `Single-letter names like s/t/d/m/h/ms/us/ns are time-literal suffixes (T#5s, T#100ms); ` +
+      `S/R conflict with SR/RS flip-flop semantics. ` +
+      `Rename to a meaningful identifier (e.g. '${name}Inst', '${name}Sample', or use a Hungarian-style prefix like 'st'/'fb'/'b'/'n').`;
+  }
+  return null;
+}
+
+/** Blank out comments, pragmas and string literals; newlines stay, so offsets and line starts hold. */
+function blankNonCode(code: string): string {
+  return code.replace(/\(\*[\s\S]*?\*\)|\/\/[^\n]*|\{[^}]*\}|'(?:\$.|[^'$])*'|"(?:\$.|[^"$])*"/g,
+    (m) => m.replace(/[^\n]/g, ' '));
+}
+
 /**
- * Scan an IEC declarationCode block for VAR declarations whose variable
- * name collides with a reserved identifier. Returns one warning string
- * per offending name. Empty list if the input is empty/safe.
+ * Member names of every enumeration in the text: `TYPE E : (a, b := 2, c) INT := a; END_TYPE`.
+ * A subrange (`TYPE T : INT (0..10);`) has its base type before the bracket and is not matched.
+ */
+export function enumMemberNames(declarationCode: string): string[] {
+  const code = blankNonCode(declarationCode);
+  const names: string[] = [];
+  const head = /\bTYPE\s+[A-Za-z_][A-Za-z0-9_]*\s*:\s*\(/gi;
+  let m: RegExpExecArray | null;
+  while ((m = head.exec(code)) !== null) {
+    let depth = 1;
+    let item = '';
+    let i = head.lastIndex;
+    for (; i < code.length && depth > 0; i++) {
+      const ch = code[i];
+      if (ch === '(' || ch === '[') depth++;
+      else if (ch === ')' || ch === ']') depth--;
+      if (depth === 0 || (depth === 1 && ch === ',')) {
+        // The member name is what stands before an optional `:= value`.
+        const name = item.split(':=')[0].trim();
+        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) names.push(name);
+        item = '';
+      } else {
+        item += ch;
+      }
+    }
+    head.lastIndex = i;
+  }
+  return names;
+}
+
+/**
+ * Scan IEC declaration text for names the compiler refuses: variable names
+ * in declaration lines and member names of an enumeration. Returns one
+ * warning string per offending name. Empty list if the input is empty/safe.
  *
- * Pattern matches lines of the form `<name> : <type>` and is line-anchored
- * so it ignores struct member access (`fb.s`) and similar non-declarations.
- * Catches the first name in each line; multi-name lists like
- * `s, t : BOOL;` only catch the last comma-separated name (rare but
- * worth a future tightening).
+ * The variable pattern matches lines of the form `<name>[, <name>...] :
+ * <type>` and is line-anchored, so it ignores struct member access (`fb.s`)
+ * and similar non-declarations.
  */
 export function findReservedIecIdentifiers(declarationCode: string | undefined): string[] {
   if (!declarationCode) return [];
   const warnings: string[] = [];
   const seen = new Set<string>();
+  const check = (name: string, what: 'variable name' | 'enumeration member') => {
+    if (!name || seen.has(name)) return;
+    const warning = reservedNameWarning(name, what);
+    if (warning) {
+      seen.add(name);
+      warnings.push(warning);
+    }
+  };
   // Match declaration lines `<name>[, <name>...] [AT %XX] : <type>` and check
   // EVERY comma-separated name, not just the first/last one.
   const pattern = /^\s*((?:[A-Za-z_][A-Za-z0-9_]*\s*,\s*)*[A-Za-z_][A-Za-z0-9_]*)\s*(?:AT\s+%[\w.]+\s*)?:\s*[A-Za-z_]/gim;
+  // Comments are blanked first: a comment line such as `   r : reset input`
+  // is not a declaration.
+  const code = blankNonCode(declarationCode);
   let match: RegExpExecArray | null;
-  while ((match = pattern.exec(declarationCode)) !== null) {
-    for (const rawName of match[1].split(',')) {
-      const name = rawName.trim();
-      if (!name || seen.has(name)) continue;
-      if (RESERVED_IEC_KEYWORDS.has(name.toUpperCase())) {
-        seen.add(name);
-        warnings.push(
-          `'${name}' is an IEC 61131-3 reserved keyword (keywords are case-insensitive: ` +
-          `'by'/'By'/'BY' are all the FOR-loop step keyword) and cannot be a variable name. ` +
-          `Rename it (e.g. '${name}Val', or a Hungarian-style prefix like 'st'/'fb'/'b'/'n').`
-        );
-      } else if (CODESYS_OPERATOR_KEYWORDS.has(name.toUpperCase())) {
-        seen.add(name);
-        warnings.push(
-          `'${name}' collides with the CODESYS compiler operator '${name.toUpperCase()}' ` +
-          `(IEC identifiers are case-insensitive: 'sIn' IS the SIN operator, 'diV' IS DIV). ` +
-          `Operators are compiler tokens and cannot be identifiers. ` +
-          `Rename it (e.g. '${name}Val', 'sText' instead of 'sIn').`
-        );
-      } else if (RESERVED_IEC_IDENTIFIERS.has(name)) {
-        seen.add(name);
-        warnings.push(
-          `Reserved IEC identifier '${name}' used as variable name. ` +
-          `Single-letter names like s/t/d/m/h/ms/us/ns are time-literal suffixes (T#5s, T#100ms); ` +
-          `S/R conflict with SR/RS flip-flop semantics. ` +
-          `Rename to a meaningful identifier (e.g. '${name}Inst', '${name}Sample', or use a Hungarian-style prefix like 'st'/'fb'/'b'/'n').`
-        );
-      }
-    }
+  while ((match = pattern.exec(code)) !== null) {
+    for (const rawName of match[1].split(',')) check(rawName.trim(), 'variable name');
   }
+  // Enumeration members have no `: <type>` and were not looked at until
+  // 2026-12-03: `TYPE e : (Operator, Method);` reached the project and failed
+  // at the first use with "'Method' is no component of 'e'".
+  for (const name of enumMemberNames(declarationCode)) check(name, 'enumeration member');
   return warnings;
+}
+
+/**
+ * The same check for edit_text_lines: only the text an operation brings in,
+ * and only for the declaration part. A fragment has no TYPE header, so this
+ * finds variable names; an enumeration member in a fragment is not seen.
+ */
+export function findReservedIecIdentifiersInOps(part: string | undefined, operations: Array<{ op: string; text?: string }>): string[] {
+  if (part !== 'declaration') return [];
+  const found: string[] = [];
+  for (const o of operations) {
+    if (o.op !== 'insert' && o.op !== 'replace') continue;
+    for (const w of findReservedIecIdentifiers(o.text)) if (!found.includes(w)) found.push(w);
+  }
+  return found;
 }
 
 // Zod enums for POU tools
@@ -5011,6 +5091,17 @@ export async function startMcpServer(config: ServerConfig): Promise<void> {
         if ((o.op === 'insert' || o.op === 'replace') && o.text === undefined) {
           return { content: [{ type: 'text' as const, text: `Error: operation ${i + 1} (${o.op}) needs 'text'.` }], isError: true };
         }
+      }
+      // Same reserved-identifier gate as set_pou_code, on the text the edit brings in.
+      const reservedWarnings = findReservedIecIdentifiersInOps(args.part, args.operations);
+      if (reservedWarnings.length > 0) {
+        return {
+          content: [{
+            type: 'text' as const,
+            text: `Refused: the new declaration text contains IEC reserved identifier(s). Project NOT modified. Fix and retry.\n\n  - ${reservedWarnings.join('\n  - ')}`,
+          }],
+          isError: true,
+        };
       }
       const pin = enforceVersionPin(escaped, { saves: true, profileName: cur().spec.profileName });
       if (pin.error) return pin.error;

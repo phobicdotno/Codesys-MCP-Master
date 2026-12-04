@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { findReservedIecIdentifiers } from '../../src/server';
+import { enumMemberNames, findReservedIecIdentifiers, findReservedIecIdentifiersInOps } from '../../src/server';
 
 // Guard against IEC 61131-3 reserved words used as variable names in
 // declarationCode. Found the hard way: `by : BYTE;` (FOR..BY keyword)
@@ -78,5 +78,96 @@ END_VAR`)).toHaveLength(0);
   it('returns empty for empty/undefined input', () => {
     expect(findReservedIecIdentifiers(undefined)).toHaveLength(0);
     expect(findReservedIecIdentifiers('')).toHaveLength(0);
+  });
+});
+
+// Enumeration members have no `: <type>`, so the variable scan never saw
+// them: `TYPE e : (Operator, Method);` reached the project and failed at the
+// first use with "'Method' is no component of 'e'" (2026-10-15).
+describe('enumeration members', () => {
+  it('lists the member names of an enumeration', () => {
+    expect(enumMemberNames([
+      "{attribute 'qualified_only'}",
+      'TYPE E_Mode :',
+      '(',
+      '    Idle := 0,   // Method, as a comment',
+      '    Running := (1 + 1),',
+      '    Stopped (* Property *)',
+      ') INT := Idle;',
+      'END_TYPE',
+    ].join('\n'))).toEqual(['Idle', 'Running', 'Stopped']);
+  });
+
+  it('flags a keyword or operator used as a member, in any casing', () => {
+    for (const name of ['Method', 'PROPERTY', 'interface', 'Extends', 'Implements', 'Abstract',
+                        'Public', 'Private', 'Protected', 'Internal', 'Min', 'By']) {
+      const warnings = findReservedIecIdentifiers(`TYPE E_x :\n(\n    Operator,\n    ${name} := 4,\n    Last\n);\nEND_TYPE`);
+      expect(warnings, name).toHaveLength(1);
+      expect(warnings[0]).toContain(`'${name}'`);
+    }
+  });
+
+  it('accepts ordinary members, and a keyword that is only the base type or the default', () => {
+    expect(findReservedIecIdentifiers('TYPE E_x : (Operator, Engine, MethodA) INT := Operator;\nEND_TYPE')).toHaveLength(0);
+  });
+
+  it('does not take a subrange or a structure for an enumeration', () => {
+    expect(enumMemberNames('TYPE T_Range : INT (0..10);\nEND_TYPE')).toEqual([]);
+    expect(enumMemberNames('TYPE ST_x :\nSTRUCT\n    a : INT;\nEND_STRUCT\nEND_TYPE')).toEqual([]);
+  });
+});
+
+describe('edit_text_lines operations', () => {
+  it('checks inserted and replaced declaration text only', () => {
+    const ops = [
+      { op: 'insert', text: '    by : BYTE;' },
+      { op: 'replace', text: '    nOk : INT;' },
+      { op: 'delete' },
+    ];
+    expect(findReservedIecIdentifiersInOps('declaration', ops)).toHaveLength(1);
+    expect(findReservedIecIdentifiersInOps('implementation', ops)).toHaveLength(0);
+    expect(findReservedIecIdentifiersInOps(undefined, ops)).toHaveLength(0);
+    expect(findReservedIecIdentifiersInOps('declaration', [{ op: 'delete' }])).toHaveLength(0);
+  });
+});
+
+// Names found by the live sweep on SP21 Patch 5 (tests/live/reserved-names-probe.mjs).
+describe('words the SP21 compiler refuses (sweep 2026-12-04)', () => {
+  const refused = ['st', 'ld', 'ldn', 'stn', 'cal', 'calc', 'calcn', 'ret', 'retc', 'retcn', 'jmpc', 'jmpcn',
+                   'andn', 'orn', 'xorn', 'gt', 'ge', 'eq', 'ne', 'le', 'lt', 'params', 'ini', 'final',
+                   'var_inst', 'var_generic', 'from', 'ltod', 'ldt', 'r', 's'];
+  it('flags each of them as a variable name, in any casing', () => {
+    for (const name of refused) {
+      for (const n of [name, name.toUpperCase(), name[0].toUpperCase() + name.slice(1)]) {
+        expect(findReservedIecIdentifiers(`VAR_GLOBAL\n\t${n} : INT;\nEND_VAR`), n).toHaveLength(1);
+      }
+    }
+  });
+
+  it('accepts the names the compiler accepted', () => {
+    for (const name of ['il', 'fbd', 'sfc', 'cfc', 'ref', 'null', 'override', 'class', 'using', 'namespace',
+                        'get', 'set', 'en', 'eno', 'step', 'transition', 'task', 'with', 'on', 'char',
+                        'n', 'u', 'q', 'e', 'i', 'x', 'b', 'w', 'l', 'param', 'stValue', 'params1']) {
+      expect(findReservedIecIdentifiers(`VAR_GLOBAL\n\t${name} : INT;\nEND_VAR`), name).toHaveLength(0);
+    }
+  });
+
+  it('flags St, Params and s as enumeration members, but not t or ms', () => {
+    const members = (list: string) => findReservedIecIdentifiers(`TYPE E_x : (${list});\nEND_TYPE`);
+    expect(members('First, St, Params, s, Final')).toHaveLength(4);
+    expect(members('First, t, ms, Operator')).toHaveLength(0);
+  });
+});
+
+describe('comments are not declarations', () => {
+  it('ignores a comment line that looks like one', () => {
+    expect(findReservedIecIdentifiers([
+      'VAR_INPUT',
+      '    (* Inputs:',
+      '       s : set, seconds',
+      '       r : reset input *)',
+      '    xSet : BOOL; // from : source',
+      'END_VAR',
+    ].join('\n'))).toHaveLength(0);
   });
 });

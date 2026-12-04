@@ -249,12 +249,59 @@ def _count_severity(entries):
     return e, w, i, o
 
 
-def _render_messages_block(entries):
+def _ascii_json(text):
+    """Escape every character above ASCII as a JSON unicode escape.
+
+    json.dumps(ensure_ascii=False) leaves such characters only inside string
+    literals, where the escape is valid JSON. Strings are UTF-16 under
+    IronPython, so a character above U+FFFF arrives as two surrogates and
+    becomes two escapes.
+    """
+    out = []
+    for ch in text:
+        code = ord(ch)
+        if code < 0x7F:
+            out.append(ch)
+        elif code > 0xFFFF:
+            code -= 0x10000
+            out.append('\\u%04x\\u%04x' % (0xD800 + (code >> 10), 0xDC00 + (code & 0x3FF)))
+        else:
+            out.append('\\u%04x' % code)
+    return ''.join(out)
+
+
+def _dump_messages(data):
+    # ensure_ascii=False, then escape here: the json library CODESYS ships
+    # (ScriptLib, IronPython 2.7) decodes any str holding a character in
+    # U+0080..U+00FF as UTF-8 on its ensure_ascii=True path and raises
+    # UnicodeDecodeError, so one degree sign in a quoted source line hid
+    # every message and count of the build.
     try:
-        messages_json = json.dumps(_coerce_for_json(entries))
+        text = json.dumps(data, ensure_ascii=False)
     except TypeError as je:
-        print("WARN: json.dumps raised %s -- retrying with default=str fallback" % je)
-        messages_json = json.dumps(_coerce_for_json(entries), default=lambda o: str(o))
+        print("WARN: json.dumps raised %s, retrying with default=str fallback" % je)
+        text = json.dumps(data, ensure_ascii=False, default=lambda o: str(o))
+    return _ascii_json(text)
+
+
+def _render_messages_block(entries):
+    data = _coerce_for_json(entries)
+    try:
+        messages_json = _dump_messages(data)
+    except Exception as whole_err:
+        # One message that cannot be serialized must not hide the rest.
+        print("WARN: messages could not be serialized as a whole (%s); serializing one by one" % whole_err)
+        parts = []
+        for entry in data:
+            try:
+                parts.append(_dump_messages(entry))
+            except Exception as one_err:
+                sev = entry.get('severity') if isinstance(entry, dict) else None
+                parts.append(_dump_messages({
+                    'severity': sev if isinstance(sev, str) else 'unknown',
+                    'text': '(message could not be serialized: %s)' % type(one_err).__name__,
+                }))
+        messages_json = '[' + ', '.join(parts) + ']'
     e, w, i, o = _count_severity(entries)
     return messages_json, e, w, i, o
 
