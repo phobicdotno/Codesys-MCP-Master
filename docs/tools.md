@@ -178,7 +178,7 @@ All application-scoped tools also accept `applicationPath` (e.g. `'Master/Plc Lo
 | `create_text_list` / `import_text_list_file` | Text lists for visu texts/translations |
 | `create_image_pool` | Image pools for visualizations |
 | `add_external_file` | Embed/link an external file into the project |
-| `restart_runtime_ssh` | **NEW** - SSH into a Linux PLC and restart the CODESYS runtime: the systemd unit (default `codesyscontrol`), else its `/etc/init.d` script, else WAGO's `/etc/init.d/runtime` (PFC200/CC100). Password auth with `sudo -S` when a password is given (the Pi), else key auth through the system ssh, so `~/.ssh/config` aliases with ProxyJump work (`host: plc-a, user: root`). Then polls `ss`/`netstat` for the runtime port (default 11740) until it actually comes up - works around `systemctl is-active` reporting "active" after the binary has died from license-demo expiry |
+| `restart_runtime_ssh` | **NEW** - SSH into a Linux PLC and restart the CODESYS runtime: the systemd unit (default `codesyscontrol`), else its `/etc/init.d` script, else WAGO's `/etc/init.d/runtime` (PFC200/CC100). Password auth with `sudo -S` when a password is given, else key auth through the system ssh, so `~/.ssh/config` aliases with ProxyJump work (`host: plc-a, user: root`). Then polls `ss`/`netstat` for the runtime port (default 11740) until it actually comes up - works around `systemctl is-active` reporting "active" after the binary has died from license-demo expiry. No host, user or password is built in: what a call leaves out comes from `CODESYS_SSH_HOST`, `CODESYS_SSH_USER`, `CODESYS_SSH_PASSWORD` and `CODESYS_SSH_SUDO_PASSWORD` in the server's environment |
 
 ## Device Network / Access Management (**NEW**)
 

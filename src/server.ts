@@ -5771,7 +5771,7 @@ export async function startMcpServer(config: ServerConfig): Promise<void> {
     {
       projectFilePath: z.string().describe("Path to the project file."),
       applicationPath: z.string().optional().describe(APP_PATH_DESC),
-      matchName: z.string().optional().describe("Match by device_name from the scan (exact, case-insensitive). E.g. 'codesys-pi'."),
+      matchName: z.string().optional().describe("Match by device_name from the scan (exact, case-insensitive). E.g. 'my-plc'."),
       matchDeviceId: z.string().optional().describe("Match by device_id from the scan."),
       matchAddress: z.string().optional().describe("Force a specific address. Either a router address (e.g. '0301.3053') or an IP-form address 'ip[:port]' (e.g. '127.0.0.1:11740' for an SSH-tunnelled PLC) -- IP form binds via set_gateway_and_ip_address, no UDP discovery needed. Skips the scan step entirely."),
     },
@@ -7188,7 +7188,7 @@ export async function startMcpServer(config: ServerConfig): Promise<void> {
     "Reads the running project version from a CODESYS Control Linux PLC via SSH, by extracting the X.Y.Z.W literal of `_MCP_PROJECT_VERSION.sVersion` from the boot application binary. Bypasses CODESYS entirely - no IDE running, no project lock, no online protocol. The boot app is fetched with `cat` and its strings are picked by the MCP, so the PLC needs no `strings` (WAGO BusyBox has none). Requires SSH key auth (one-time setup, see the error message if you don't have it); the host may be an ~/.ssh/config alias, so a ProxyJump route works (e.g. 'plc-b', user 'root'). As root no sudo is used, else passwordless sudo for `cat`. Linux PLCs only (CODESYS Control on Raspberry Pi, IPC, WAGO PFC200/CC100, etc.). Several X.Y.Z.W literals (library versions) and no unique one means the project has no _MCP_PROJECT_VERSION: they are listed as candidates.",
     {
       host: z.string().describe('Hostname, IP or ~/.ssh/config alias of the CODESYS Control Linux PLC.'),
-      user: z.string().optional().describe('SSH user. Defaults to "karstein". WAGO PLCs: root.'),
+      user: z.string().optional().describe('SSH user. Default: CODESYS_SSH_USER from the environment of the MCP server, else the local user name. WAGO PLCs: root.'),
       bootAppPath: z.string().optional().describe('Path to the boot application binary on the PLC. Default: the first that exists of /var/opt/codesys/PlcLogic/Application/Application.app (CODESYS Control for Linux) and /home/codesys_root/PlcLogic/Application/Application.app (WAGO).'),
     },
     async (args: { host: string; user?: string; bootAppPath?: string }) => {
@@ -7214,14 +7214,14 @@ export async function startMcpServer(config: ServerConfig): Promise<void> {
 
   s.tool(
     'restart_runtime_ssh',
-    "Restart the CODESYS Control runtime on a Linux PLC via SSH, then poll the runtime's listen port (default 11740, via `ss` or `netstat`) until it comes up - the real liveness signal, since `systemctl is-active` reports 'active' even after the runtime died from licence-demo expiry. Restarts the systemd unit `service` if systemd knows it, else `/etc/init.d/<service>` stop+start, else (default service only) WAGO's `/etc/init.d/runtime` stop+start, so it also works on WAGO PFC200/CC100. Auth: with a password (or the default host codesys-pi.local / karstein / codesys123) it uses password auth and feeds sudo via `sudo -S`; for any other host given without a password it uses key auth through the system ssh, so an ~/.ssh/config alias with ProxyJump works (e.g. host 'plc-a', user 'root' for PLCs behind a jump host). As root no sudo is used. A restart stops the running PLC application: make sure nobody else is working on that PLC first.",
+    "Restart the CODESYS Control runtime on a Linux PLC via SSH, then poll the runtime's listen port (default 11740, via `ss` or `netstat`) until it comes up - the real liveness signal, since `systemctl is-active` reports 'active' even after the runtime died from licence-demo expiry. Restarts the systemd unit `service` if systemd knows it, else `/etc/init.d/<service>` stop+start, else (default service only) WAGO's `/etc/init.d/runtime` stop+start, so it also works on WAGO PFC200/CC100. Auth: with a password it uses password auth and feeds sudo via `sudo -S`; without one it uses key auth through the system ssh, so an ~/.ssh/config alias with ProxyJump works (e.g. host 'plc-a', user 'root' for PLCs behind a jump host). As root no sudo is used. No host, user or password is built in: what is not passed comes from CODESYS_SSH_HOST, CODESYS_SSH_USER, CODESYS_SSH_PASSWORD and CODESYS_SSH_SUDO_PASSWORD in the environment of the MCP server, so a password need not appear in a tool call. A restart stops the running PLC application: make sure nobody else is working on that PLC first.",
     {
-      host: z.string().optional().describe('Hostname, IP or ~/.ssh/config alias of the PLC. Default: codesys-pi.local.'),
+      host: z.string().optional().describe('Hostname, IP or ~/.ssh/config alias of the PLC. Default: CODESYS_SSH_HOST; an error if neither is set.'),
       port: z.number().optional().describe('SSH port. Default: 22.'),
-      user: z.string().optional().describe('SSH user. Default: karstein. WAGO PLCs: root.'),
-      password: z.string().optional().describe('SSH password; giving one selects password auth. Default for codesys-pi.local: codesys123. Also used as the sudo password if sudoPassword is omitted.'),
-      sudoPassword: z.string().optional().describe('Override the sudo password if it differs from the SSH password.'),
-      auth: z.enum(['password', 'key']).optional().describe("Force 'password' (ssh2) or 'key' (system ssh, honours ~/.ssh/config). Default: password when a password is given or the host is codesys-pi.local, else key."),
+      user: z.string().optional().describe('SSH user. Default: CODESYS_SSH_USER, else the local user name. WAGO PLCs: root.'),
+      password: z.string().optional().describe('SSH password; giving one selects password auth. Default: CODESYS_SSH_PASSWORD, if set. Also used as the sudo password if sudoPassword is omitted.'),
+      sudoPassword: z.string().optional().describe('Override the sudo password if it differs from the SSH password. Default: CODESYS_SSH_SUDO_PASSWORD, else the SSH password.'),
+      auth: z.enum(['password', 'key']).optional().describe("Force 'password' (ssh2) or 'key' (system ssh, honours ~/.ssh/config). Default: password when a password is given (argument or CODESYS_SSH_PASSWORD), else key. 'password' without one is an error."),
       service: z.string().optional().describe('systemd unit or /etc/init.d script to restart. Default: codesyscontrol, falling back to WAGO /etc/init.d/runtime.'),
       livenessWaitSeconds: z.number().optional().describe('How long to poll for the runtime listen port to come up after restart. 0 disables the check. Default: 30.'),
       livenessPort: z.number().optional().describe('TCP port to probe after restart. Default: 11740 (CODESYS gateway).'),
@@ -7239,8 +7239,6 @@ export async function startMcpServer(config: ServerConfig): Promise<void> {
       livenessPort?: number;
       connectTimeoutMs?: number;
     }) => {
-      const host = args.host ?? 'codesys-pi.local';
-      const service = args.service ?? 'codesyscontrol';
       try {
         const res = await restartCodesysRuntime(args);
         const ok = res.restartExitCode === 0 && (res.listening === true || res.listening === null);

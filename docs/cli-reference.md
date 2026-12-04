@@ -23,14 +23,14 @@
 | `--name <name>` | With `--print-config --sp <n>`: override the MCP server entry name | - |
 | `--inspect <path>` | Read a CODESYS `.project` offline (no CODESYS needed) and print its profile name/version + mandatory libraries; uses the `unzip` CLI from Git for Windows / Linux+Mac | - |
 | `--ssh-version <host>` | SSH to a CODESYS Control Linux PLC and print the running project version (extracted from the boot-application binary). Bypasses CODESYS entirely. Requires SSH key auth, and passwordless sudo for `cat` unless the user is root. | - |
-| `--ssh-user <name>` | With `--ssh-version`: SSH user | `karstein` |
+| `--ssh-user <name>` | With `--ssh-version`: SSH user | `CODESYS_SSH_USER`, else the local user name |
 | `--ssh-boot-app <path>` | With `--ssh-version`: path to the boot application on the PLC | `/var/opt/codesys/PlcLogic/Application/Application.app`, else WAGO `/home/codesys_root/PlcLogic/Application/Application.app` |
 | `--verbose` | Enable verbose logging | - |
 | `--debug` | Enable debug logging | - |
 | `-V, --version` | Show version number | - |
 | `-h, --help` | Show help | - |
 
-Environment variables `CODESYS_PATH` and `CODESYS_PROFILE` are used as defaults when the corresponding flags are not provided. `CODESYS_DEVICE_USER` / `CODESYS_DEVICE_PASSWORD` pre-register PLC credentials so the "Device User Login" dialog is suppressed on `connect_to_device` / `download_to_device`.
+Environment variables `CODESYS_PATH` and `CODESYS_PROFILE` are used as defaults when the corresponding flags are not provided. `CODESYS_DEVICE_USER` / `CODESYS_DEVICE_PASSWORD` pre-register PLC credentials so the "Device User Login" dialog is suppressed on `connect_to_device` / `download_to_device`. `CODESYS_SSH_HOST`, `CODESYS_SSH_USER`, `CODESYS_SSH_PASSWORD` and `CODESYS_SSH_SUDO_PASSWORD` are the SSH login of `restart_runtime_ssh` where a call does not give one (`CODESYS_SSH_USER` also for `read_running_version_ssh` and `--ssh-version`); no login is built in.
 
 ## Run without `.mcp.json`
 

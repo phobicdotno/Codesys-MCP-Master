@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import * as os from 'os';
 import { Client } from 'ssh2';
 
 /**
@@ -11,12 +12,10 @@ import { Client } from 'ssh2';
  * one-call path to bring it back without dropping into a terminal.
  *
  * TWO WAYS IN:
- *   - Password auth (ssh2, pure JS): the Pi, whose sshd 10.x rejects
+ *   - Password auth (ssh2, pure JS): for a PLC whose sshd rejects
  *     pubkey signatures from this environment in practice; the sudo
- *     password is fed to `sudo -S`. Used when a password is given, and
- *     for the default host.
- *   - Key auth (the system `ssh`): any other host given without a
- *     password. Host may be an ~/.ssh/config alias, so a ProxyJump route
+ *     password is fed to `sudo -S`. Used when a password is given.
+ *   - Key auth (the system `ssh`): a host given without a password. Host may be an ~/.ssh/config alias, so a ProxyJump route
  *     works (PLCs behind a jump host); sudo runs as `sudo -n`.
  *
  * HOW THE RUNTIME IS RESTARTED, in order: the systemd unit `service` if
@@ -33,7 +32,7 @@ export interface RestartRuntimeOptions {
   password?: string;
   sudoPassword?: string;
   service?: string;
-  /** 'password' (ssh2) or 'key' (system ssh). Default: password when a password is given or the host is the default Pi, else key. */
+  /** 'password' (ssh2) or 'key' (system ssh). Default: password when a password is given (argument or environment), else key. */
   auth?: 'password' | 'key';
   /** Seconds to wait for socket-listening on portCheck after restart. 0 = skip liveness check. */
   livenessWaitSeconds?: number;
@@ -62,12 +61,11 @@ export interface RestartRuntimeResult {
   livenessProbeOutput: string;
 }
 
+// No host, user or password lives in the code: until 2026-12-04 a default
+// host, user and SSH / sudo password were built in and repeated in the tool
+// description, so every client that loaded the server was handed a login.
 const DEFAULTS = {
-  host: 'codesys-pi.local',
   port: 22,
-  user: 'karstein',
-  password: 'codesys123',
-  sudoPassword: 'codesys123',
   service: 'codesyscontrol',
   livenessWaitSeconds: 30,
   livenessPort: 11740,
@@ -251,16 +249,67 @@ function runKey(opts: {
   });
 }
 
+/** The SSH user when none is given: CODESYS_SSH_USER, else the local user name, as `ssh` does. */
+export function defaultSshUser(env: NodeJS.ProcessEnv = process.env): string {
+  const fromEnv = env.CODESYS_SSH_USER?.trim();
+  if (fromEnv) return fromEnv;
+  try {
+    return os.userInfo().username;
+  } catch {
+    return 'root';
+  }
+}
+
+export interface SshLogin {
+  host: string;
+  user: string;
+  auth: 'password' | 'key';
+  /** Set when auth is 'password'. */
+  password?: string;
+  /** Fed to `sudo -S` with password auth. */
+  sudoPassword?: string;
+}
+
+/**
+ * Where to log in and how, from the tool arguments and the environment
+ * (CODESYS_SSH_HOST, CODESYS_SSH_USER, CODESYS_SSH_PASSWORD,
+ * CODESYS_SSH_SUDO_PASSWORD). An argument wins over the environment.
+ * Nothing is built in: no host means an error, and password auth without a
+ * password means an error.
+ */
+export function resolveSshLogin(
+  options: Pick<RestartRuntimeOptions, 'host' | 'user' | 'password' | 'sudoPassword' | 'auth'>,
+  env: NodeJS.ProcessEnv = process.env
+): SshLogin {
+  const set = (v: string | undefined) => (v !== undefined && v !== '' ? v : undefined);
+  const host = set(options.host?.trim()) ?? set(env.CODESYS_SSH_HOST?.trim());
+  if (!host) {
+    throw new Error(
+      'restart_runtime_ssh: no host. Pass host, or set CODESYS_SSH_HOST in the environment of the MCP server.'
+    );
+  }
+  const user = set(options.user?.trim()) ?? defaultSshUser(env);
+  const password = set(options.password) ?? (options.auth === 'key' ? undefined : set(env.CODESYS_SSH_PASSWORD));
+  const auth = options.auth ?? (password !== undefined ? 'password' : 'key');
+  if (auth === 'key') return { host, user, auth };
+  if (password === undefined) {
+    throw new Error(
+      `restart_runtime_ssh: password auth for ${user}@${host} needs a password. Pass password, set ` +
+        `CODESYS_SSH_PASSWORD in the environment of the MCP server, or use key auth (auth: 'key').`
+    );
+  }
+  const sudoPassword = set(options.sudoPassword) ?? set(env.CODESYS_SSH_SUDO_PASSWORD) ?? password;
+  return { host, user, auth, password, sudoPassword };
+}
+
 export async function restartCodesysRuntime(
   options: RestartRuntimeOptions = {}
 ): Promise<RestartRuntimeResult> {
-  const host = options.host ?? DEFAULTS.host;
+  const login = resolveSshLogin(options);
+  const { host, user, auth } = login;
+  const password = login.password ?? '';
+  const sudoPassword = login.sudoPassword ?? '';
   const port = options.port ?? DEFAULTS.port;
-  const user = options.user ?? DEFAULTS.user;
-  const auth =
-    options.auth ?? (options.password !== undefined || host === DEFAULTS.host ? 'password' : 'key');
-  const password = options.password ?? DEFAULTS.password;
-  const sudoPassword = options.sudoPassword ?? options.password ?? DEFAULTS.sudoPassword;
   const service = options.service ?? DEFAULTS.service;
   const livenessWaitSeconds = options.livenessWaitSeconds ?? DEFAULTS.livenessWaitSeconds;
   const livenessPort = options.livenessPort ?? DEFAULTS.livenessPort;

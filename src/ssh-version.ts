@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import { defaultSshUser } from './ssh-restart-runtime';
 
 /**
  * Read the running PLC's project version over SSH, bypassing the CODESYS
@@ -45,7 +46,6 @@ export interface SshVersionOptions {
   bootAppPath?: string;
 }
 
-const DEFAULT_USER = 'karstein';
 const DEFAULT_BOOT_APP_PATH = '/var/opt/codesys/PlcLogic/Application/Application.app';
 // Where the boot app lives when no path is given: CODESYS Control for
 // Linux SL first, then WAGO PFC200/CC100 firmware (verified on a lab PFC200,
@@ -210,7 +210,7 @@ export async function readRunningVersionSsh(
   opts: SshVersionOptions
 ): Promise<SshVersionResult> {
   const host = opts.host;
-  const user = opts.user ?? DEFAULT_USER;
+  const user = opts.user?.trim() || defaultSshUser();
   const requestedPath = opts.bootAppPath;
   const shownPath = requestedPath ?? BOOT_APP_SEARCH.join(' or ');
 
